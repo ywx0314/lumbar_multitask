@@ -1,0 +1,23 @@
+# Training configuration file
+
+# Image size (height, width)
+image_size = [512, 512]
+
+# Data module configuration
+[data_module_config]
+train_data_root = "data/"
+test_data_root = "data/"
+training_batch_size = 4
+test_batch_size = 1
+preload = true
+debug = false
+
+# Trainer configuration
+[trainer_config]
+n_epoch = 100
+lr = 0.001
+weight_decay = 0.001
+log_visual_every_n_epoch = 10
+log_model_hist_every_n_epoch = 20
+test_every_n_epoch = 5
+save_model_every_n_epoch = 10

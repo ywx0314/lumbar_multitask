@@ -1,0 +1,18 @@
+# Testing configuration file
+
+# Image size (height, width)
+image_size = [512, 512]
+
+# Data module configuration
+[data_module_config]
+data_root = "data/"
+test_batch_size = 1
+preload = true
+debug = false
+
+# Tester configuration
+[tester_config]
+pretrain_load_prefix = "ckp"
+
+# Output configuration
+output_data_root = "output/"
