@@ -6,34 +6,23 @@ import torch.nn.functional as F
 import numpy as np
 import torch
 
-class CenterNetDecoder(object):
-    """CenterNet decoder for lumbar spine landmark detection.
-    
-    This class implements the decoding process for CenterNet-based landmark detection,
-    converting heatmap predictions to actual lumbar vertebrae landmark coordinates.
-    """
-    
-    def __init__(self, max_objects: int = 5):
-        """Initialize the decoder.
-        
-        Args:
-            max_objects: Maximum number of objects to detect
-        """
-        self.max_objects = max_objects
+class DecDecoder(object):
+    def __init__(self):
+        self.K = 5
 
     def _topk(self, scores):
         batch, cat, height, width = scores.size()
 
-        topk_scores, topk_inds = torch.topk(scores.view(batch, cat, -1), self.max_objects)
+        topk_scores, topk_inds = torch.topk(scores.view(batch, cat, -1), self.K)
 
         topk_inds = topk_inds % (height * width)
         topk_ys = (topk_inds / width).int().float()
         topk_xs = (topk_inds % width).int().float()
 
-        topk_score, topk_ind = torch.topk(topk_scores.view(batch, -1), self.max_objects)
-        topk_inds = self._gather_feat( topk_inds.view(batch, -1, 1), topk_ind).view(batch, self.max_objects)
-        topk_ys = self._gather_feat(topk_ys.view(batch, -1, 1), topk_ind).view(batch, self.max_objects)
-        topk_xs = self._gather_feat(topk_xs.view(batch, -1, 1), topk_ind).view(batch, self.max_objects)
+        topk_score, topk_ind = torch.topk(topk_scores.view(batch, -1), self.K)
+        topk_inds = self._gather_feat( topk_inds.view(batch, -1, 1), topk_ind).view(batch, self.K)
+        topk_ys = self._gather_feat(topk_ys.view(batch, -1, 1), topk_ind).view(batch, self.K)
+        topk_xs = self._gather_feat(topk_xs.view(batch, -1, 1), topk_ind).view(batch, self.K)
 
         return topk_score, topk_inds, topk_ys, topk_xs
 
@@ -59,28 +48,18 @@ class CenterNetDecoder(object):
         feat = self._gather_feat(feat, ind)
         return feat
 
-    def ctdet_decode(self, heat: torch.Tensor, wh: torch.Tensor, reg: torch.Tensor) -> tuple[np.ndarray, torch.Tensor]:
-        """Decode CenterNet predictions to lumbar spine landmark coordinates.
-        
-        Args:
-            heat: Heatmap predictions (batch, channels, height, width)
-            wh: Width and height predictions (batch, channels, height, width)
-            reg: Regression predictions (batch, channels, height, width)
-            
-        Returns:
-            Tuple of (center_coordinates, landmark_points) for lumbar vertebrae
-        """
+    def ctdet_decode(self, heat, wh, reg):
 
         batch, c, height, width = heat.size()
         heat = self._nms(heat)
         scores, inds, ys, xs = self._topk(heat)
-        scores = scores.view(batch, self.max_objects, 1)
+        scores = scores.view(batch, self.K, 1)
         reg = self._tranpose_and_gather_feat(reg, inds)
-        reg = reg.view(batch, self.max_objects, 2)
-        xs = xs.view(batch, self.max_objects, 1) + reg[:, :, 0:1]
-        ys = ys.view(batch, self.max_objects, 1) + reg[:, :, 1:2]
+        reg = reg.view(batch, self.K, 2)
+        xs = xs.view(batch, self.K, 1) + reg[:, :, 0:1]
+        ys = ys.view(batch, self.K, 1) + reg[:, :, 1:2]
         wh = self._tranpose_and_gather_feat(wh, inds)
-        wh = wh.view(batch, self.max_objects, 2*7)
+        wh = wh.view(batch, self.K, 2*7)
 
         up_x = xs - wh[:,:,0:1]
         up_y = ys - wh[:,:,1:2]

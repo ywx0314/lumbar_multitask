@@ -7,3 +7,4 @@ from .protocol import DatasetProtocol
 from .training_dataset import TrainingDataset
 from .test_dataset import TestDataset
 from .visualization_dataset import VisualizationDataset
+from .dual_perspective_dataset import DualTrainingDataset, DualTestDataset

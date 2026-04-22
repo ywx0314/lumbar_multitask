@@ -1,23 +1,29 @@
-# Training configuration file
-
-# Image size (height, width)
 image_size = [512, 512]
+perspect = "ML"
+output_data_root = "outputFinal/ML"
 
-# Data module configuration
 [data_module_config]
-train_data_root = "data/"
-test_data_root = "data/"
-training_batch_size = 4
+train_list_txt = 'train.txt'
+test_list_txt = 'test.txt'
+training_batch_size = 16
 test_batch_size = 1
-preload = true
+preload = false
 debug = false
 
-# Trainer configuration
+edge_occlusion_prob = 0.5
+intensity_aug_prob = 0.8
+brightness_shift = 0.2
+contrast_range = [0.7, 1.3]
+gamma_range = [0.6, 1.3]
+noise_std_range = [0.0, 0.05]
+# λ = poisson_scale * x
+poisson_scale_range = [500, 4000]
+
 [trainer_config]
-n_epoch = 100
-lr = 0.001
-weight_decay = 0.001
+n_epoch = 300
+lr = 1e-3
+weight_decay = 1e-3
 log_visual_every_n_epoch = 10
-log_model_hist_every_n_epoch = 20
-test_every_n_epoch = 5
-save_model_every_n_epoch = 10
+log_model_hist_every_n_epoch = 10
+test_every_n_epoch = 50
+save_model_every_n_epoch = 50

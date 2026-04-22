@@ -511,3 +511,4 @@ def get_hrnetcorr(input_nc=1):
     from .config import MODEL_CONFIGS
     model = HighResolutionNet(MODEL_CONFIGS['hrnet48'], input_nc=input_nc)
     return model
+

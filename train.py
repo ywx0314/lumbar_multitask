@@ -2,8 +2,11 @@
 # School of Biomedical Engineering & Med-X Research Institute
 # Shanghai Jiao Tong University, Shanghai, China
 
+import os
+
 from torch.optim.lr_scheduler import StepLR
 
+os.environ['CUDA_VISIBLE_DEVICES']='0'
 import torch
 from torch.optim import AdamW
 from torchmetrics import Dice
@@ -25,34 +28,50 @@ import decoder
 import argparse
 from loss import RegL1Loss, FocalLoss
 
+INPUT_NC = 1
+_VALID_PERSPECTIVES = frozenset({"AP", "ML"})
+
+
+def _load_id_list(list_path: str) -> list[str]:
+    p = pathlib.Path(list_path)
+    ids: list[str] = []
+    for line in p.read_text(encoding="utf-8").splitlines():
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        ids.append(s)
+    return ids
+
 
 class DataModule:
-    """Data module for handling training and testing datasets.
-    
-    This class manages the loading and preprocessing of training and testing datasets
-    for lumbar spine segmentation and landmark detection tasks.
-    """
 
     def __init__(
-            self, perspective: str, image_size: tuple[int, int], train_data_root: TypePathLike, test_data_root: TypePathLike,
+            self, perspect, image_size, train_data_root: TypePathLike, test_data_root: TypePathLike,
             training_batch_size: int | None = None, test_batch_size: int | None = None,
-            preload: bool = True, n_worker: int = ConfigureHelper.max_n_worker, debug: bool = False):
-        """Initialize the data module.
-        
-        Args:
-            perspective: The perspective of the images (e.g., 'AP', 'ML')
-            image_size: Target image size as (height, width)
-            train_data_root: Root directory for training data
-            test_data_root: Root directory for testing data
-            training_batch_size: Batch size for training data loader
-            test_batch_size: Batch size for testing data loader
-            preload: Whether to preload all data into memory
-            n_worker: Number of worker processes for data loading
-            debug: Whether to run in debug mode (limited data)
-        """
+            preload=True, n_worker=ConfigureHelper.max_n_worker, debug=False,
+            train_list_txt: str = "train.txt", test_list_txt: str = "test.txt",
+            edge_occlusion_prob: float = 0.5,
+            intensity_aug_prob: float = 0.8,
+            brightness_shift: float = 0.12,
+            contrast_range: tuple[float, float] | list[float] = (0.8, 1.2),
+            gamma_range: tuple[float, float] | list[float] = (0.85, 1.15),
+            noise_std_range: tuple[float, float] | list[float] = (0.0, 0.03),
+            poisson_scale_range: tuple[float, float] | list[float] = (1200.0, 4000.0)):
         self._n_worker = n_worker
-        train_data_root = pathlib.Path(train_data_root + perspective)
-        test_data_root = pathlib.Path(test_data_root + perspective)
+        train_data_root = pathlib.Path(train_data_root)
+        test_data_root = pathlib.Path(test_data_root)
+
+        base_dir = pathlib.Path(__file__).resolve().parent
+        train_list_path = pathlib.Path(train_list_txt)
+        test_list_path = pathlib.Path(test_list_txt)
+        if not train_list_path.is_absolute():
+            train_list_path = base_dir / train_list_path
+        if not test_list_path.is_absolute():
+            test_list_path = base_dir / test_list_path
+        print(f"Using train list: {train_list_path}")
+        print(f"Using test list: {test_list_path}")
+        train_ids = _load_id_list(str(train_list_path))
+        test_ids = _load_id_list(str(test_list_path))
 
         if training_batch_size is None:
             self._training_batch_size = 1
@@ -65,13 +84,34 @@ class DataModule:
             self._test_batch_size = test_batch_size
 
         self._training_dataset = TrainingDataset(
-            data_root=train_data_root, preload=preload, image_size=image_size, n_worker=self._n_worker, debug=debug)
+            data_root=train_data_root,
+            preload=preload,
+            image_size=image_size,
+            n_worker=self._n_worker,
+            debug=debug,
+            indices=train_ids,
+            perspective=perspect,
+            edge_occlusion_prob=edge_occlusion_prob,
+            intensity_aug_prob=intensity_aug_prob,
+            brightness_shift=brightness_shift,
+            contrast_range=contrast_range,
+            gamma_range=gamma_range,
+            noise_std_range=noise_std_range,
+            poisson_scale_range=poisson_scale_range,
+        )
         self.training_data_loader = DataLoader(
             dataset=self._training_dataset, batch_size=self._training_batch_size,
             shuffle=True, num_workers=self._n_worker, pin_memory=True)
 
         self._test_dataset = TestDataset(
-            data_root=test_data_root, preload=preload, image_size=image_size, n_worker=self._n_worker, debug=debug)
+            data_root=test_data_root,
+            preload=preload,
+            image_size=image_size,
+            n_worker=self._n_worker,
+            debug=debug,
+            indices=test_ids,
+            perspective=perspect,
+        )
         self.test_data_loader = DataLoader(
             dataset=self._test_dataset, batch_size=self._test_batch_size,
             shuffle=False, num_workers=self._n_worker, pin_memory=True)
@@ -83,43 +123,19 @@ class DataModule:
 
 
 class Trainer:
-    """Trainer class for lumbar spine segmentation and landmark detection model.
-    
-    This class handles the training process including loss computation,
-    optimization, and model evaluation for lumbar spine analysis.
-    """
-    
     def __init__(
-            self, data_module: DataModule, image_size: tuple[int, int], device: torch.device, output_dir: TypePathLike,
-            n_epoch: int, lr: float = 1e-3, weight_decay: float = 1e-3,
+            self, data_module: DataModule, image_size, device: torch.device, output_dir: TypePathLike,
+            n_epoch, lr=1e-3, weight_decay=1e-3,
             pretrain_load_dir: TypePathLike | None = None, pretrain_load_prefix: str = 'ckp',
             log_visual_every_n_epoch: int | None = None,
             log_model_hist_every_n_epoch: int | None = None,
             test_every_n_epoch: int | None = None,
             save_model_every_n_epoch: int | None = None):
-        """Initialize the trainer.
-        
-        Args:
-            data_module: Data module containing training and testing datasets
-            image_size: Input image size as (height, width)
-            device: Device to run training on (cuda/cpu)
-            output_dir: Directory to save model checkpoints and logs
-            n_epoch: Number of training epochs
-            lr: Learning rate for optimizer
-            weight_decay: Weight decay for optimizer
-            pretrain_load_dir: Directory to load pretrained model from
-            pretrain_load_prefix: Prefix for pretrained model files
-            log_visual_every_n_epoch: Frequency for logging visualizations
-            log_model_hist_every_n_epoch: Frequency for logging model histograms
-            test_every_n_epoch: Frequency for running evaluation
-            save_model_every_n_epoch: Frequency for saving model checkpoints
-        """
         self._lr = lr
         self._n_epoch = n_epoch
         self._output_dir = pathlib.Path(output_dir)
         self._data_module = data_module
         self._image_size = image_size
-        self._nc = 1
         self._log_visual_every_n_epoch = log_visual_every_n_epoch
         self._log_model_hist_every_n_epoch = log_model_hist_every_n_epoch
         self._save_model_every_n_epoch = save_model_every_n_epoch
@@ -131,17 +147,17 @@ class Trainer:
         self._test_every_n_epoch = test_every_n_epoch
 
         self._device = device
-        self._netG = get_hrnetcorr().to(self._device)
+        self._netG = get_hrnetcorr(input_nc=INPUT_NC).to(self._device)
         total_params = sum(p.numel() for p in self._netG.parameters())
-        print(f"{self._netG.__class__} has {total_params * 1.e-6:.2f} M params.")
+        print(f"{self._netG.__class__} has {total_params * 1.e-6:.2f} M params (input_nc={INPUT_NC}).")
 
         if self._pretrain_load_dir is not None:
             self.load_model(self._pretrain_load_dir, self._pretrain_load_prefix)
 
         self._criterion_l1 = torch.nn.L1Loss(reduction="mean")
         self._criterion_l2 = torch.nn.MSELoss(reduction="mean")
-        self._criterion_gc = GradientCorrelationLoss(n_channels=self._nc).to(self._device)
-        self._criterion_ncc = NormalizedCrossCorrelation(n_channels=self._nc).to(self._device)
+        self._criterion_gc = GradientCorrelationLoss(n_channels=INPUT_NC).to(self._device)
+        self._criterion_ncc = NormalizedCrossCorrelation(n_channels=INPUT_NC).to(self._device)
         self.L_hm = FocalLoss()
         self.L_off = RegL1Loss()
         self.L_wh = RegL1Loss()
@@ -216,10 +232,10 @@ class Trainer:
 
             for tag, img in tag_image_dict.items():
                 # denormalize -> (0, 1) -> (0, 255)
-                img=img.clamp(0., 1.)
-                img = (img * 255.).to(torch.uint8)
+                img = img.clamp(0.0, 1.0)
+                img = (img * 255.0).to(torch.uint8)
                 img = torch.permute(img, (0, 2, 3, 1))  # (B, H, W, C)
-                img = img[0]  # (H, W, C)
+                img = img[0]
                 self._tb_writer.add_image(tag=f"e{epoch}_{tag}", img_tensor=img, dataformats="HWC")
             break
 
@@ -242,13 +258,13 @@ class Trainer:
             rawlandmarks = data["landmarks"].to(self._device)
             pred_mask, pred_heatmap, reg, wh = self._netG(image)
 
-            self.decoder = decoder.CenterNetDecoder()
+            self.decoder = decoder.DecDecoder()
             center, landmark = self.decoder.ctdet_decode(pred_heatmap, wh, reg)
-            landmark_points = []
+            aaa = []
             for row in landmark:
                 reshaped_row = row.view(7, 2)
-                landmark_points.append(reshaped_row)
-            landmarks = torch.cat(landmark_points).to(self._device)
+                aaa.append(reshaped_row)
+            landmarks = torch.cat(aaa).to(self._device)
 
             # denormalize -> (0, 1)
             mask = mask .clamp(0., 1.)
@@ -290,30 +306,27 @@ class Trainer:
         self._G_grad_scaler.update()
 
     def _compute_loss(self, data: dict[str, Any], epoch_loss_logger: EpochLossLogger):
-        g_loss_total = torch.tensor([0.], device=self._device)
+        g_loss_total = torch.tensor([0.0], device=self._device)
 
-        pred_mask, pred_heatmap, reg, wh = self._netG(data["image"].to(self._device))
-        pred_mask = pred_mask.to(self._device)
+        fake_drr, fake_heatmap, reg, wh = self._netG(data["image"].to(self._device))
+        fake_drr = fake_drr.to(self._device)
 
-        ncc_loss = self._criterion_ncc(pred_mask, data["mask"].to(self._device)) * 60 # 梯度归一化互相关
+        ncc_loss = self._criterion_ncc(fake_drr, data["mask"].to(self._device)) * 60
         epoch_loss_logger.log("G_NCC", ncc_loss)
 
-        l2_loss = self._criterion_l2(pred_mask, data["mask"].to(self._device)) * 15000 # MAE 平均绝对误差
+        l2_loss = self._criterion_l2(fake_drr, data["mask"].to(self._device)) * 15000
         epoch_loss_logger.log("G_L2", l2_loss)
 
-        hm_loss = self.L_hm(pred_heatmap.to(self._device),  data["hm"].to(self._device)) * 2
+        hm_loss = self.L_hm(fake_heatmap.to(self._device), data["hm"].to(self._device)) * 2
         epoch_loss_logger.log("hm_loss", hm_loss)
 
-        wh_loss = self.L_wh(wh, data['ind'].to(self._device), data['wh'].to(self._device)) * 1
+        wh_loss = self.L_wh(wh, data["ind"].to(self._device), data["wh"].to(self._device)) * 1
         epoch_loss_logger.log("wh_loss", wh_loss)
 
-        off_loss = self.L_off(reg, data['ind'].to(self._device), data['reg'].to(self._device)) * 2
+        off_loss = self.L_off(reg, data["ind"].to(self._device), data["reg"].to(self._device)) * 2
         epoch_loss_logger.log("off_loss", off_loss)
 
         g_loss_total = g_loss_total + ncc_loss + l2_loss + hm_loss + wh_loss + off_loss
-        g_loss_seg = ncc_loss + l2_loss
-        g_loss_land = hm_loss + wh_loss + off_loss
-
         return g_loss_total
 
     def load_model(self, load_dir: TypePathLike, prefix="ckp") -> None:
@@ -339,8 +352,10 @@ def main():
 
     parser = argparse.ArgumentParser(formatter_class=argparse.ArgumentDefaultsHelpFormatter)
     parser.add_argument("--config_path", type=str, default='config/train.toml')
-    parser.add_argument("--perspective", type=str, default='AP')
-    parser.add_argument("--output_data_root", type=str, default='outputFinal/APcorr2')
+    parser.add_argument(
+        "--perspect", type=str, choices=["AP", "ML"], default=None)
+    parser.add_argument(
+        "--output_data_root", type=str, default=None)
     parser.add_argument("--device",  default='cuda')
     parser.add_argument("--n_worker", type=int, default=ConfigureHelper.max_n_worker)
     opt = parser.parse_args()
@@ -356,15 +371,32 @@ def main():
     print(f"Config loaded from {config_path}.")
     print(config)
 
-    output_dir = pathlib.Path(opt.output_data_root)
-    output_dir = output_dir.resolve()
+    cfg_perspect = config.get("perspect", "AP")
+    perspect = opt.perspect if opt.perspect is not None else cfg_perspect
+    _perspect_src = "--perspect" if opt.perspect is not None else "train.toml perspect"
+
+    cfg_output = config.get("output_data_root", "outputFinal/APcorr2")
+    output_root = opt.output_data_root if opt.output_data_root is not None else cfg_output
+    if opt.output_data_root is not None:
+        print(f"outputDir:{output_root}（ --output_data_root）")
+    else:
+        print(f"outputDir:{output_root}（train.toml output_data_root）")
+    output_dir = pathlib.Path(output_root).resolve()
 
     image_size = config["image_size"]
-    data_module_config = config["data_module_config"]
+    data_moudle_config = dict(config["data_module_config"])
     trainer_config = config["trainer_config"]
 
+
     print("Configuring data module")
-    data_module = DataModule(perspective=opt.perspective, image_size=image_size, n_worker=n_worker, **data_module_config)
+    data_moudle_config.setdefault("train_data_root", "data/")
+    data_moudle_config.setdefault("test_data_root", "data/")
+    data_module = DataModule(
+        perspect=perspect,
+        image_size=image_size,
+        n_worker=n_worker,
+        **data_moudle_config,
+    )
     print("Configuring trainer")
     trainer = Trainer(
         output_dir=output_dir, image_size=image_size, data_module=data_module, device=device, **trainer_config)

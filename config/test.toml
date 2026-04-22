@@ -1,18 +1,19 @@
-# Testing configuration file
 
-# Image size (height, width)
 image_size = [512, 512]
+output_data_root = "outputFinal/"
+output_dir = "AP"
 
-# Data module configuration
+perspect = "AP"
+
+device = "cuda:0"
+
+test_list = "testGuangzhou.txt"
+
 [data_module_config]
 data_root = "data/"
 test_batch_size = 1
-preload = true
+preload = false
 debug = false
 
-# Tester configuration
 [tester_config]
-pretrain_load_prefix = "ckp"
-
-# Output configuration
-output_data_root = "output/"
+pretrain_load_prefix = "300"
